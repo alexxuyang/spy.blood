@@ -1,5 +1,7 @@
 # spy.blood
 
+[![CI](https://github.com/alexxuyang/spy.blood/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/alexxuyang/spy.blood/actions/workflows/ci.yml)
+
 [English](README.md) · [v0.1.0](https://github.com/alexxuyang/spy.blood/releases/tag/v0.1.0) · [MIT](LICENSE)
 
 在 Blood 测试中记录调用次数、参数和顺序。每个实例独立保存记录，无第三方依赖，无需系统能力。已在 Blood 0.0.25 上验证。
