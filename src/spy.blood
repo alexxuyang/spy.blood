@@ -1,0 +1,70 @@
+/// Explicit call history for test doubles. One entry represents one invocation.
+namespace spy
+
+pub struct Spy<T> {
+    calls: Vec<T>
+}
+
+pub fn new<T>() -> Spy<T> {
+    Spy { calls: [] }
+}
+
+/// Take ownership of the arguments. Use a struct to group multiple arguments.
+pub fn Spy.record<T>(mut s: Spy<T>, move args: T) {
+    s.calls.push(args)
+}
+
+pub fn Spy.call_count<T>(s: Spy<T>) -> u64 { s.calls.len() }
+
+pub fn Spy.called<T>(s: Spy<T>) -> bool { s.call_count() != 0 }
+
+/// Look up a zero-based call without copying its arguments.
+pub fn Spy.at<T>(s: Spy<T>, index: u64) -> Option<view T> {
+    s.calls.get_view(index)
+}
+
+pub fn Spy.last<T>(s: Spy<T>) -> Option<view T> {
+    if !s.called() { return .None }
+    s.at(s.call_count() - 1)
+}
+
+pub fn Spy.called_with<T: std.Eq>(s: Spy<T>, expected: T) -> bool {
+    s.calls.contains(expected)
+}
+
+pub fn Spy.count_with<T: std.Eq>(s: Spy<T>, expected: T) -> u64 {
+    let count = 0u64
+    for item in s.calls {
+        if item == expected { count += 1 }
+    }
+    count
+}
+
+/// Match the entire history, including order and repeated arguments.
+pub fn Spy.called_exactly<T: std.Eq>(s: Spy<T>, expected: [T]) -> bool {
+    if s.call_count() != expected.len { return false }
+    for i in 0..expected.len {
+        if s.calls[i] != expected[i] { return false }
+    }
+    true
+}
+
+pub fn Spy.reset<T>(mut s: Spy<T>) { s.calls.clear() }
+
+/// Run a non-failing callback on borrowed arguments and keep the input.
+pub fn Spy.call<T, R>(mut s: Spy<T>, move args: T, f: T -> R from { f }) -> R {
+    let result = f(args)
+    s.record(args)
+    result
+}
+
+/// Borrow all calls in invocation order.
+pub fn Spy.calls<T>(s: Spy<T>) -> [T] { s.calls.view_of() }
+
+pub fn Spy.clear<T>(mut s: Spy<T>) { s.reset() }
+
+/// Record before invoking a fallible callback, then forward its native failure.
+pub fn Spy.try_call<T: std.Clone, R>(mut s: Spy<T>, move args: T, f: T -> R from { f } fails E) -> R fails E {
+    s.record(args.clone())
+    f(args)?
+}

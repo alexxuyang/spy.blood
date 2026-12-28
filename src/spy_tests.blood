@@ -1,0 +1,116 @@
+namespace spy
+
+test "empty history is safe" {
+    let s = new<str>()
+    assert !s.called()
+    assert s.call_count() == 0
+    assert s.at(0) is .None
+    assert s.last() is .None
+    assert !s.called_with("")
+    assert s.count_with("") == 0
+    assert s.called_exactly([])
+}
+
+test "preserve repeated arguments and order" {
+    let s = new<str>()
+    s.record("甲")
+    s.record("乙")
+    s.record("甲")
+    assert s.called()
+    assert s.call_count() == 3
+    assert s.called_with("乙")
+    assert s.count_with("甲") == 2
+    assert s.count_with("丙") == 0
+    assert s.called_exactly(["甲", "乙", "甲"])
+    assert !s.called_exactly(["甲", "甲", "乙"])
+    assert !s.called_exactly(["甲", "乙"])
+    assert !s.called_exactly(["甲", "乙", "甲", "丙"])
+}
+
+test "zero based access and bounds" {
+    let s = new<u64>()
+    s.record(7)
+    s.record(9)
+    assert (s.at(0) ?? fail std.Malformed { at: 0 }) == 7
+    assert (s.last() ?? fail std.Malformed { at: 0 }) == 9
+    assert s.at(2) is .None
+    assert s.at(18446744073709551615u64) is .None
+}
+
+test "independent histories and reuse after reset" {
+    let a = new<str>()
+    let b = new<str>()
+    a.record("a sufficiently long string to require heap storage")
+    b.record("b")
+    a.reset()
+    a.reset()
+    assert a.last() is .None
+    assert !a.called()
+    assert b.called_exactly(["b"])
+    a.record("c")
+    assert a.called_exactly(["c"])
+}
+
+@derive(Eq)
+struct Request {
+    path: str
+    retry: u64
+}
+
+test "multiple arguments" {
+    let s = new<Request>()
+    s.record(Request { path: "/hello", retry: 1 })
+    assert s.called_with(Request { path: "/hello", retry: 1 })
+    assert !s.called_with(Request { path: "/hello", retry: 0 })
+    let req = s.last() ?? fail std.Malformed { at: 0 }
+    assert req.path == "/hello"
+}
+
+test "forward to a function and retain the argument" {
+    let s = new<u64>()
+    let result = s.call(21) { n => n * 2 }
+    assert result == 42
+    assert s.called_exactly([21])
+}
+
+test "forward heap strings without losing ownership" {
+    let s = new<str>()
+    let size = s.call("a long message that exceeds inline capacity") { text => text.len }
+    assert size == 43
+    assert s.called_with("a long message that exceeds inline capacity")
+}
+
+test "growing history preserves each index" {
+    let s = new<u64>()
+    for i in 0u64..4096u64 { s.record(i) }
+    assert s.call_count() == 4096
+    for i in 0u64..4096u64 {
+        let n = s.at(i) ?? fail std.Malformed { at: i }
+        assert n == i
+    }
+    s.reset()
+    assert s.at(4095) is .None
+}
+
+test "retry records each attempt including failures" {
+    let s = new<str>()
+    let first = s.call("send") { _ => false }
+    if !first { s.record("send") }
+    assert s.count_with("send") == 2
+}
+
+fn checked_value(n: u64) -> u64 fails { std.Malformed } {
+    if n == 0 { fail std.Malformed { at: 0 } }
+    n
+}
+
+test "fallible callbacks retain failed attempts and propagate errors" {
+    let s = new<u64>()
+    let first = s.try_call(0) { n => checked_value(n)? } ?? 99
+    assert first == 99
+    let second = s.try_call(7) { n => checked_value(n)? }?
+    assert second == 7
+    assert s.called_exactly([0, 7])
+    s.clear()
+    assert s.calls().len == 0
+}

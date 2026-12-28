@@ -1,0 +1,236 @@
+namespace spy
+
+fn double(move x: u64) -> Result<u64, str> { .Ok(x * 2) }
+
+test "queue" {
+    let m = mock<u64, Result<u64, str>>(.Run(double))
+    m.once(.Return(.Err("offline")))
+    m.once(.Return(.Ok(12)))
+    assert m.call(2) is .Err("offline")
+    assert m.call(3) is .Ok(12)
+    assert m.call(4) is .Ok(8)
+    assert m.history().called_exactly([2, 3, 4])
+    assert m.last_result() is .Some(.Ok(8))
+}
+
+test "temporary override preserves queue" {
+    let m = mock<u64, u64>(.Return(10))
+    m.once(.Return(30))
+    let n = m.with_implementation(.Return(20)) { mut temp =>
+        temp.call(1)
+    }
+    assert n == 20
+    assert m.call(2) == 30
+    assert m.call(3) == 10
+}
+
+fn increment(move x: u64) -> u64 { x + 1 }
+
+test "initial history and safe lookups" {
+    let m = mock<str, u64>(.Return(0))
+    assert !m.called()
+    assert m.history().calls().len == 0
+    assert m.results().len == 0
+    assert m.last_result() is .None
+    assert m.result_at(0) is .None
+    assert m.order_at(0) is .None
+    assert m.pending() == 0
+    assert m.name() == "spy.mock()"
+}
+
+test "peek and replace default without consuming queued implementations" {
+    let m = mock<u64, u64>(.Return(0))
+    m.once(.Return(7))
+    m.once(.Run(increment))
+    m.set(.Return(11))
+    assert m.implementation() is .Return(7)
+    assert m.pending() == 2
+    assert m.call(0) == 7
+    assert m.implementation() is .Run(_)
+    assert m.call(7) == 8
+    assert m.pending() == 0
+    assert m.call(0) == 11
+    m.set(.Run(increment))
+    assert m.call(11) == 12
+    assert m.history().calls()[1] == 7
+    assert m.results()[2] == 11
+    assert m.returned_with(12)
+    assert !m.returned_with(10)
+    assert m.called_with(11)
+    assert m.result_at(4) is .None
+}
+
+test "clear preserves configuration and queued values" {
+    let m = mock<str, str>(.Return("original"))
+    m.set_name("mailer")
+    m.set(.Return("custom"))
+    m.once(.Return("first"))
+    m.once(.Return("second"))
+    assert m.call("test") == "first"
+    m.clear()
+    assert m.name() == "mailer"
+    assert m.call_count() == 0
+    assert m.results().len == 0
+    assert m.pending() == 1
+    assert m.call("a") == "second"
+    assert m.call("b") == "custom"
+    assert m.history().called_exactly(["a", "b"])
+}
+
+test "reset and restore return to initial implementation" {
+    let m = mock<u64, u64>(.Run(increment))
+    m.set_name("counter")
+    m.set(.Return(100))
+    assert m.call(5) == 100
+    m.once(.Return(44))
+    m.reset()
+    assert m.name() == "spy.mock()"
+    assert m.pending() == 0
+    assert m.last_result() is .None
+    assert !m.called()
+    assert m.call(10) == 11
+    m.set(.Return(99))
+    m.restore()
+    assert m.call_count() == 0
+    assert m.call(2) == 3
+}
+
+test "errors are recorded alongside successes even after recovery" {
+    let m = mock<str, Result<str, str>>(.Return(.Err("network unavailable")))
+    m.once(.Return(.Ok("sent")))
+    assert m.call("hello") is .Ok("sent")
+    assert m.call("again") is .Err("network unavailable")
+    m.set(.Return(.Ok("ok")))
+    assert m.call("retry") is .Ok("ok")
+    assert m.result_at(0) is .Some(.Ok("sent"))
+    assert m.result_at(1) is .Some(.Err("network unavailable"))
+    assert m.history().at(1) is .Some("again")
+    assert m.results().len == 3
+}
+
+test "shared timeline orders independent mocks across clears" {
+    let clock = timeline()
+    let a = mock<str, bool>(.Return(true))
+    let b = mock<u64, u64>(.Run(increment))
+    assert a.call_in(mut clock, "send")
+    assert b.call_in(mut clock, 1) == 2
+    assert a.call("untracked")
+    assert a.call_in(mut clock, "retry")
+    assert a.order_at(0) is .Some(1)
+    assert b.order_at(0) is .Some(2)
+    assert a.order_at(1) is .None
+    assert a.order_at(2) is .Some(3)
+    assert a.order_at(3) is .None
+    a.clear()
+    assert a.order_at(0) is .None
+    assert a.call_in(mut clock, "later")
+    assert a.order_at(0) is .Some(4)
+}
+
+test "nested scopes restore pending actions after an error value" {
+    let m = mock<u64, u64>(.Return(0))
+    m.set(.Return(1))
+    m.once(.Return(2))
+    let result: Result<u64, str> = m.with_implementation(.Run(increment)) { mut outer =>
+        let first = outer.call(2)
+        outer.once(.Return(4))
+        let nested = outer.with_implementation(.Return(5)) { mut inner =>
+            inner.once(.Return(6))
+            inner.call(1) + inner.call(2)
+        }
+        let resumed = outer.call(3)
+        outer.once(.Return(777))
+        if first + nested + resumed == 18 { Result<u64, str>.Err("expected") }
+        else { Result<u64, str>.Ok(0) }
+    }
+    assert result is .Err("expected")
+    assert m.pending() == 1
+    assert m.call(4) == 2
+    assert m.call(5) == 1
+    assert m.history().called_exactly([2, 1, 2, 3, 4, 5])
+}
+
+fn echo(move value: str) -> str { value }
+
+test "owned callback results survive history reset" {
+    let m = mock<str, str>(.Run(echo))
+    let text = "这是一个超过内联字符串长度的参数 😀"
+    let answer = m.call(text.clone())
+    assert m.called_with(text)
+    assert m.returned_with(text)
+    m.reset()
+    assert answer == text
+}
+
+test "queue grows and wraps without losing FIFO order" {
+    let m = mock<u64, u64>(.Return(9999))
+    for i in 0u64..128u64 { m.once(.Return(i)) }
+    for i in 0u64..64u64 { assert m.call(i) == i }
+    for i in 128u64..256u64 { m.once(.Return(i)) }
+    for i in 64u64..256u64 { assert m.call(i) == i }
+    assert m.call(256) == 9999
+    assert m.pending() == 0
+    assert m.call_count() == 257
+}
+
+test "unit input with explicit absent value" {
+    let m = mock<(), Option<str>>(.Return(.None))
+    m.once(.Return(.Some("ready")))
+    assert m.call(()) is .Some("ready")
+    assert m.call(()) is .None
+    assert m.last_result() is .Some(.None)
+    assert m.result_at(2) is .None
+}
+
+test "temporary changes stay local but history is shared" {
+    let m = mock<str, str>(.Return("original"))
+    m.once(.Return("pending message outside the temporary scope"))
+    let value = m.with_implementation(.Run(echo)) { mut inner =>
+        inner.set(.Return("changed"))
+        inner.once(.Return("temporary"))
+        inner.call("first")
+    }
+    assert value == "temporary"
+    assert m.call("second") == "pending message outside the temporary scope"
+    assert m.call("third") == "original"
+    assert m.call_count() == 3
+    assert m.history().called_exactly(["first", "second", "third"])
+}
+
+test "queued heap values and callbacks preserve independent result history" {
+    let m = mock<str, str>(.Return("default"))
+    let long = "一次性返回值，包含足够长的堆字符串和 emoji 🧪"
+    m.once(.Return(long.clone()))
+    m.once(.Run(echo))
+    let first = m.call("seed")
+    assert first == long
+    let second = m.call(first.clone())
+    assert m.pending() == 0
+    assert m.call("next") == "default"
+    assert m.history().calls()[1] == long
+    assert m.results()[0] == long && m.results()[1] == long
+    m.reset()
+    assert first == long && second == long
+}
+
+test "lazy timeline skips leading middle and trailing untracked calls" {
+    let clock = timeline()
+    let m = mock<u64, u64>(.Run(increment))
+    for i in 0u64..1024u64 { assert m.call(i) == i + 1 }
+    assert m.order_at(1023) is .None
+    assert m.call_in(mut clock, 4) == 5
+    assert m.call(5) == 6
+    assert m.call_in(mut clock, 6) == 7
+    assert m.call(7) == 8
+    assert m.order_at(0) is .None
+    assert m.order_at(1024) is .Some(1)
+    assert m.order_at(1025) is .None
+    assert m.order_at(1026) is .Some(2)
+    assert m.order_at(1027) is .None
+    m.reset()
+    assert m.call(0) == 1
+    assert m.call_in(mut clock, 1) == 2
+    assert m.order_at(0) is .None
+    assert m.order_at(1) is .Some(3)
+    assert m.order_at(1026) is .None
+}

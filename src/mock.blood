@@ -1,0 +1,166 @@
+namespace spy
+
+/// A stored implementation is a non-capturing function. Failures are data.
+pub enum Action<A, R> {
+    Return(R),
+    Run(fn(move A) -> R),
+}
+
+/// Share one timeline across participating mocks in a test.
+pub struct Timeline {
+    counter: u64
+}
+
+pub fn timeline() -> Timeline { Timeline { counter: 0 } }
+
+pub struct Mock<A, R> {
+    label: str
+    inputs: Spy<A>
+    outputs: Vec<R>
+    orders: Vec<u64>
+    original: Action<A, R>
+    layers: Vec<Behavior<A, R>>
+}
+
+struct Behavior<A, R> {
+    current: Option<Action<A, R>>
+    queue: std.VecDeque<Action<A, R>>
+}
+
+fn behavior<A, R>(move current: Option<Action<A, R>>) -> Behavior<A, R> {
+    Behavior { current: current, queue: std.VecDeque.new<Action<A, R>>() }
+}
+
+pub fn mock<A, R>(move initial: Action<A, R>) -> Mock<A, R> {
+    Mock { label: "spy.mock()", inputs: new<A>(), outputs: [], orders: [],
+           original: initial, layers: [behavior<A, R>(.None)] }
+}
+
+pub fn Mock.set_name<A, R>(mut m: Mock<A, R>, move name: str) { m.label = name }
+pub fn Mock.name<A, R>(m: Mock<A, R>) -> view str { m.label }
+pub fn Mock.history<A, R>(m: Mock<A, R>) -> view Spy<A> { m.inputs }
+pub fn Mock.call_count<A, R>(m: Mock<A, R>) -> u64 { m.inputs.call_count() }
+pub fn Mock.results<A, R>(m: Mock<A, R>) -> [R] { m.outputs.view_of() }
+
+pub fn Mock.result_at<A, R>(m: Mock<A, R>, index: u64) -> Option<view R> {
+    m.outputs.get_view(index)
+}
+
+pub fn Mock.last_result<A, R>(m: Mock<A, R>) -> Option<view R> {
+    if !m.inputs.called() { return .None }
+    m.result_at(m.call_count() - 1)
+}
+
+/// Only calls made with call_in participate in an explicit timeline.
+pub fn Mock.order_at<A, R>(m: Mock<A, R>, index: u64) -> Option<u64> {
+    let n = m.orders.get_cloned(index) ?? 0
+    if n == 0 { return .None }
+    .Some(n)
+}
+
+pub fn Mock.set<A, R>(mut m: Mock<A, R>, move action: Action<A, R>) {
+    m.layers[m.layers.len() - 1].current = .Some(action)
+}
+
+pub fn Mock.once<A, R>(mut m: Mock<A, R>, move action: Action<A, R>) {
+    m.layers[m.layers.len() - 1].queue.push_back(action)
+}
+
+pub fn Mock.pending<A, R>(m: Mock<A, R>) -> u64 { m.layers[m.layers.len() - 1].queue.len() }
+
+/// Peek without consuming an override.
+pub fn Mock.implementation<A, R>(m: Mock<A, R>) -> view Action<A, R> {
+    let top = m.layers.len() - 1
+    if m.layers[top].queue.front() is .Some(next) { return next }
+    if m.layers[top].current is .Some(active) { return active }
+    m.original
+}
+
+@inline(always)
+fn evaluate<A: std.Clone, R: std.Clone>(action: Action<A, R>, move args: A, mut inputs: Spy<A>, mut outputs: Vec<R>) {
+    match action {
+        .Return(v) => {
+            inputs.record(args)
+            outputs.push(v.clone())
+        },
+        .Run(f) => {
+            let run: fn(move A) -> R = f
+            inputs.record(args.clone())
+            outputs.push(run(move args))
+        },
+    }
+}
+
+@inline(always)
+fn invoke<A: std.Clone, R: std.Clone>(mut m: Mock<A, R>, move args: A) -> R {
+    let top = m.layers.len() - 1
+    if !m.layers[top].queue.is_empty() && m.layers[top].queue.pop_front() is .Some(action) {
+        // The queue owns its next action, so transfer its value into history.
+        match move action {
+            .Return(value) => {
+                m.inputs.record(args)
+                m.outputs.push(move value)
+            },
+            .Run(f) => {
+                let run: fn(move A) -> R = f
+                m.inputs.record(args.clone())
+                m.outputs.push(run(move args))
+            },
+        }
+    } else if m.layers[top].current is .Some(active) {
+        evaluate(active, args, mut m.inputs, mut m.outputs)
+    } else {
+        evaluate(m.original, args, mut m.inputs, mut m.outputs)
+    }
+    m.outputs[m.outputs.len() - 1].clone()
+}
+
+@inline(always)
+pub fn Mock.call<A: std.Clone, R: std.Clone>(mut m: Mock<A, R>, move args: A) -> R {
+    invoke(mut m, args)
+}
+
+pub fn Mock.call_in<A: std.Clone, R: std.Clone>(mut m: Mock<A, R>, mut clock: Timeline, move args: A) -> R {
+    clock.counter += 1
+    // Only tracked calls need an order slot. Fill any intervening gaps lazily.
+    while m.orders.len() < m.call_count() { m.orders.push(0) }
+    m.orders.push(clock.counter)
+    invoke(mut m, args)
+}
+
+/// Keep the current behavior and all unconsumed actions.
+pub fn Mock.clear<A, R>(mut m: Mock<A, R>) {
+    m.inputs.reset()
+    m.outputs.clear()
+    m.orders.clear()
+}
+
+pub fn Mock.reset<A, R>(mut m: Mock<A, R>) {
+    m.clear()
+    let top = m.layers.len() - 1
+    m.layers[top].current = .None
+    m.layers[top].queue.clear()
+    m.label = "spy.mock()"
+}
+
+pub fn Mock.restore<A, R>(mut m: Mock<A, R>) { m.reset() }
+
+/// Temporarily suspend the ordinary behavior and its FIFO. Nested scopes are
+/// independent. Return Result from the callback to report recoverable errors.
+pub fn Mock.with_implementation<A, R, B>(
+    mut m: Mock<A, R>, move action: Action<A, R>, body: (mut Mock<A, R>) -> B from {}
+) -> B {
+    let depth = m.layers.len()
+    m.layers.push(behavior<A, R>(.Some(action)))
+    let result = body(mut m)
+    if m.layers.len() > depth { m.layers.truncate(depth) }
+    result
+}
+
+pub fn Mock.called<A, R>(m: Mock<A, R>) -> bool { m.inputs.called() }
+pub fn Mock.called_with<A: std.Eq, R>(m: Mock<A, R>, expected: A) -> bool {
+    m.inputs.called_with(expected)
+}
+pub fn Mock.returned_with<A, R: std.Eq>(m: Mock<A, R>, expected: R) -> bool {
+    m.outputs.contains(expected)
+}

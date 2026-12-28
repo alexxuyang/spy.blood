@@ -1,0 +1,59 @@
+namespace probe
+
+fn inc(move x: u64) -> u64 { x + 1 }
+
+fn batch(id: u64, n: u64) -> (u64, u64) {
+    let m = spy.mock<u64, u64>(.Return(7))
+    let strings = spy.mock<str, u64>(.Return(7))
+    let light = spy.new<u64>()
+    let words: Vec<str> = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+    if id == 1 { m.set(.Run(inc)) }
+    if id == 2 {
+        for i in 0..n { m.once(.Return(i % 17)) }
+    }
+    if id >= 5 && id <= 7 {
+        for i in 0u64..256u64 { let _ = m.call(i) }
+    }
+    let sum = 0u64
+    let t = std.perf.now_ns()
+    if id <= 2 {
+        for i in 0..n { sum += m.call(i) }
+    } else if id == 3 {
+        for i in 0..n { sum += strings.call(words[i % 2].clone()) }
+    } else if id == 4 {
+        for i in 0..n {
+            sum += m.call(i)
+            if i % 32 == 31 { m.clear() }
+        }
+    } else if id <= 7 {
+        let base = if id == 5 { 0u64 } else if id == 6 { 254u64 } else { 256u64 }
+        for i in 0..n { if m.called_with(base + i % 2) { sum += 1 } }
+    } else if id == 8 {
+        for i in 0..n {
+            let fresh = spy.mock<u64, u64>(.Return(7))
+            sum += fresh.call(i) + fresh.call_count()
+        }
+    } else {
+        for i in 0..n { light.record(i) }
+    }
+    let ns = std.perf.now_ns() - t
+    if id == 3 { sum += strings.call_count() }
+    else if id == 9 { sum += light.call_count()
+        if light.last() is .Some(x) { sum += x }
+    }
+    else { sum += m.call_count() }
+    (ns, sum)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        for id in 0u64..10u64 {
+            let n = if id == 8 { 1024u64 } else if id >= 5 && id <= 7 { 8192u64 } else { 32768u64 }
+            for j in 0u64..17u64 {
+                let (ns, sum) = batch(id, n)
+                if j >= 6 { std.sys.Stdio.eprintln("$id $n $ns $sum") }
+            }
+        }
+        0u8
+    }
+}
