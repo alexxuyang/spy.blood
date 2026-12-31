@@ -4,9 +4,11 @@
 
 [简体中文](README.zh-CN.md) · [v0.1.0](https://github.com/alexxuyang/spy.blood/releases/tag/v0.1.0) · [MIT](LICENSE)
 
-Record typed calls in Blood tests. Each spy owns its history and needs no host capabilities or dependencies. Tested with Blood 0.0.25.
+Record typed calls in Blood tests. Each spy owns its history and needs no host capabilities or dependencies. Tested with Blood 0.0.28.
 
 Choose `Spy<T>` to check which arguments reached a dependency. Choose `Mock<A, R>` to script its responses and inspect each result.
+
+Cross-platform CI and weekly benchmarks use Blood 0.0.28. Select `compare_025` when running Benchmark manually to compare with 0.0.25 on the same Linux x64 runner.
 
 ## Quick start
 

@@ -4,9 +4,11 @@
 
 [English](README.md) · [v0.1.0](https://github.com/alexxuyang/spy.blood/releases/tag/v0.1.0) · [MIT](LICENSE)
 
-在 Blood 测试中记录调用次数、参数和顺序。每个实例独立保存记录，无第三方依赖，无需系统能力。已在 Blood 0.0.25 上验证。
+在 Blood 测试中记录调用次数、参数和顺序。每个实例独立保存记录，无第三方依赖，无需系统能力。已在 Blood 0.0.28 上验证。
 
 只需验证传给依赖的参数时用 `Spy<T>`。需要预设响应、模拟重试或核对每次调用结果时用 `Mock<A, R>`。
+
+跨平台 CI 和每周性能测试使用 Blood 0.0.28。手动运行 Benchmark 时，勾选 `compare_025` 可在同一台 Linux x64 机器上对照 0.0.25。
 
 ## 快速开始
 
